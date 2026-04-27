@@ -1,0 +1,113 @@
+#!/bin/bash
+# Gemini Cloud Assist CLI
+# Usage: cloud-assist "your question here"
+#        cloud-assist --investigate "why is my app slow?"
+#        cloud-assist --costs "what are my top expenses?"
+#        cloud-assist --design "design a 3-tier web app"
+#        cloud-assist --new  (reset conversation)
+
+set -euo pipefail
+
+PROJECT="${GCA_PROJECT:-}"
+MCP_URL="https://geminicloudassist.googleapis.com/mcp"
+CONTEXT_FILE="/tmp/gca-context-id"
+TOOL="ask_cloud_assist"
+EXTRA_ARGS=""
+
+usage() {
+  cat <<EOF
+Gemini Cloud Assist CLI
+
+Usage: cloud-assist [options] <question>
+
+Options:
+  --project, -p <id>   GCP project ID (or set GCA_PROJECT env var)
+  --investigate, -i    Use investigation agent (troubleshooting/RCA)
+  --costs, -c          Use cost optimization agent
+  --design, -d         Use design agent
+  --new, -n            Start new conversation (clear context)
+  --help, -h           Show this help
+
+Examples:
+  cloud-assist "What services are enabled?"
+  cloud-assist -i "Why is my app returning 503 errors?"
+  cloud-assist -c "What are my most expensive resources?"
+  cloud-assist -d "Design a 3-tier web app with Cloud SQL"
+EOF
+  exit 0
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project|-p) PROJECT="$2"; shift 2;;
+    --investigate|-i) TOOL="investigate_issue"; shift;;
+    --costs|-c) TOOL="optimize_costs"; shift;;
+    --design|-d) TOOL="design_infra"; EXTRA_ARGS='"command": "manage_app_design",'; shift;;
+    --new|-n) rm -f "$CONTEXT_FILE"; shift;;
+    --help|-h) usage;;
+    *) break;;
+  esac
+done
+
+QUERY="$*"
+if [ -z "$QUERY" ]; then
+  usage
+fi
+
+if [ -z "$PROJECT" ]; then
+  PROJECT=$(gcloud config get-value project 2>/dev/null)
+  if [ -z "$PROJECT" ]; then
+    echo "Error: no project set. Use --project or set GCA_PROJECT" >&2
+    exit 1
+  fi
+fi
+
+TOKEN=$(gcloud auth print-access-token 2>/dev/null)
+if [ -z "$TOKEN" ]; then
+  echo "Error: not authenticated. Run: gcloud auth login" >&2
+  exit 1
+fi
+
+# Multi-turn context
+CONTEXT=""
+if [ -f "$CONTEXT_FILE" ]; then
+  CONTEXT="\"contextId\": \"$(cat "$CONTEXT_FILE")\","
+fi
+
+RESPONSE=$(curl -s "$MCP_URL" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "x-goog-user-project: $PROJECT" \
+  -d "{
+    \"method\": \"tools/call\",
+    \"jsonrpc\": \"2.0\",
+    \"id\": 1,
+    \"params\": {
+      \"name\": \"$TOOL\",
+      \"arguments\": {
+        $CONTEXT
+        $EXTRA_ARGS
+        \"project\": \"projects/$PROJECT\",
+        \"userQuery\": $(python3 -c "import json; print(json.dumps('$QUERY'))")
+      }
+    }
+  }")
+
+python3 -c "
+import sys, json
+d = json.loads('''$RESPONSE''') if '''$RESPONSE''' else {}
+r = d.get('result', {})
+for c in r.get('content', []):
+    if isinstance(c, dict):
+        txt = c.get('text', '')
+        if txt:
+            print(txt)
+        ctx = c.get('contextId', '')
+        if ctx:
+            with open('$CONTEXT_FILE', 'w') as f:
+                f.write(ctx)
+if r.get('isError'):
+    sys.exit(1)
+" 2>/dev/null
+

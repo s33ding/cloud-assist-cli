@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gemini-cloud-assist": {
+      "url": "https://geminicloudassist.googleapis.com/mcp",
+      "headers": {
+        "x-goog-user-project": "cloud-automation-456321"
+      }
+    }
+  }
+}
